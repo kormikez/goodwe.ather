@@ -22,6 +22,7 @@ location:
   lon: 16.89
 refresh_minutes: 15
 full_charge_minutes: 150
+log_file: /opt/goodwe.ather/goodweather.log
 
 windows:
   - days: [Sunday, Monday, Tuesday, Wednesday, Thursday]
@@ -48,20 +49,54 @@ windows:
 
 ### Install with systemd
 
-On a Linux host with systemd, install Python 3.10 or newer with `venv` support. From the directory containing the project files, run:
+On a Linux host with systemd, install Python 3.10 or newer with `venv` support. Run the commands below from the directory containing the project files.
 
+Create a system user:
 ```bash
-sudo bash ./install.sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin goodweather
 ```
 
-The installer copies the program to `/opt/goodwe.ather/`, installs its Python dependencies in a virtual environment, creates the `goodweather` service account, and installs the systemd unit. It copies `goodweather.example.yaml` on first install and preserves any existing `/opt/goodwe.ather/goodweather.yaml`. The installer leaves service startup and restarts to you.
+Copy the program to `/opt/goodwe.ather/`, create the virtual environment, install the dependencies, and give the service account ownership of the directory. The service needs write access there if you set `log_file` as in the example config:
+```bash
+sudo mkdir -p /opt/goodwe.ather
+sudo cp goodweather.py requirements.txt /opt/goodwe.ather/
+sudo python3 -m venv /opt/goodwe.ather/.venv
+sudo /opt/goodwe.ather/.venv/bin/pip install -r /opt/goodwe.ather/requirements.txt pyyaml
+```
 
-Set your inverter IP, coordinates, and charging windows in `/opt/goodwe.ather/goodweather.yaml`. Validate the edited config and disable any old GoodWeather cron entries before enabling the service.
+`pyyaml` is needed only for daemon mode (it reads the YAML config) and is not listed in `requirements.txt`.
 
+Save your configuration (see the example above) as `/opt/goodwe.ather/goodweather.yaml`, then apply the ownership:
+```bash
+sudo chown -R goodweather:goodweather /opt/goodwe.ather
+```
+
+Create systemd service `/etc/systemd/system/goodweather.service` with the following contents
+```ini
+[Unit]
+Description=GoodWeather inverter charging scheduler
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=goodweather
+ExecStart=/opt/goodwe.ather/.venv/bin/python /opt/goodwe.ather/goodweather.py daemon --config /opt/goodwe.ather/goodweather.yaml
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Validate the config, then load the unit and enable the service
 ```bash
 sudo -u goodweather /opt/goodwe.ather/.venv/bin/python /opt/goodwe.ather/goodweather.py \
     daemon --config /opt/goodwe.ather/goodweather.yaml --check-config
+sudo systemctl daemon-reload
 sudo systemctl enable --now goodweather.service
+sudo systemctl status goodweather.service
 sudo journalctl -u goodweather.service -f
 ```
 
