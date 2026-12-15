@@ -6,11 +6,68 @@ It uses `fast_charging` feature of the inverter to charge battery based Solar Ir
 
 It is configurable in terms of expected SOC%, as well as weather forecast time window.
 
-The script must run locally as it connects to the inverter directly. It is not SEMS-dependent. It's meant to be run via cron during low tariff. Ideally put it on your Raspberry Pi or NAS device.
+Run GoodWeather on a host that can reach the inverter over your local network and Open-Meteo over the internet. A Raspberry Pi or a NAS running Linux works well. The script connects directly to the inverter without using SEMS.
 
----
+## Run as a daemon
 
-## Usage
+### Example configuration
+
+Save this as `/opt/goodwe.ather/goodweather.yaml` and set the inverter IP and coordinates for your installation.
+
+```yaml
+timezone: auto
+inverter_ip: 192.168.0.123
+location:
+  lat: 52.40
+  lon: 16.89
+refresh_minutes: 15
+full_charge_minutes: 150
+
+windows:
+  - days: [Sunday, Monday, Tuesday, Wednesday, Thursday]
+    start: "22:00"
+    end: "06:00"
+    max_soc: 50
+    hours_ahead: 7
+  - days: [Friday, Saturday]
+    start: "22:00"
+    end: "06:00"
+    max_soc: 100
+  - days: daily
+    start: "13:00"
+    end: "15:00"
+    max_soc: 100
+    full_power_charge: true
+```
+
+- `location` supplies latitude and longitude for the forecast. With `timezone: auto` (or when `timezone` is omitted), GoodWeather detects the time zone through Open-Meteo and caches it for future starts. The first lookup needs internet access. Set `timezone: Europe/Warsaw` or another IANA time zone to override detection.
+- `days` accepts `weekdays` (Monday–Friday), `weekend`, `daily`, an individual day such as `Monday`, or a list such as `[Mon, Wed, Friday]`. Day names are case-insensitive. Quote the times and use non-overlapping windows. For an overnight window, set `end` earlier than `start`. The `days` value selects the start day, so `days: Friday`, `start: "23:00"`, and `end: "02:00"` runs until 02:00 on Saturday.
+- `hours_ahead` starts at the configured window end. For example, the afternoon window uses the 15:00–21:00 forecast. The daemon checks the forecast when the window opens and recalculates the target SOC and power every `refresh_minutes` while it is active.
+- `full_charge_minutes` estimates how long a 0–100% charge would take at full power. Replace the example value with an estimate for your battery and inverter. `full_power_charge: true` requests full power when the calculated target is 100% and the battery is below it.
+- The daemon begins disabling fast charging 15 seconds before the window ends. It logs the forecast breakdown on the first successful forecast of each window and reports status hourly. Leave `log_file` unset to read logs through systemd.
+
+### Install with systemd
+
+On a Linux host with systemd, install Python 3.10 or newer with `venv` support. From the directory containing the project files, run:
+
+```bash
+sudo bash ./install.sh
+```
+
+The installer copies the program to `/opt/goodwe.ather/`, installs its Python dependencies in a virtual environment, creates the `goodweather` service account, and installs the systemd unit. It copies `goodweather.example.yaml` on first install and preserves any existing `/opt/goodwe.ather/goodweather.yaml`. The installer leaves service startup and restarts to you.
+
+Set your inverter IP, coordinates, and charging windows in `/opt/goodwe.ather/goodweather.yaml`. Validate the edited config and disable any old GoodWeather cron entries before enabling the service.
+
+```bash
+sudo -u goodweather /opt/goodwe.ather/.venv/bin/python /opt/goodwe.ather/goodweather.py \
+    daemon --config /opt/goodwe.ather/goodweather.yaml --check-config
+sudo systemctl enable --now goodweather.service
+sudo journalctl -u goodweather.service -f
+```
+
+For a live test that reads the inverter without changing its settings, run the validation command with `--dry-run` in place of `--check-config` and press Ctrl+C when finished. After a later upgrade or config edit, validate the config and restart the running service with `sudo systemctl restart goodweather.service`.
+
+## One-shot usage
 
 ```bash
 python3 goodweather.py --inverter-ip 192.168.0.123 --lat 53.272 --lon 16.469
@@ -47,7 +104,7 @@ Note: _You can use [find_inverter.py](helpers/find_inverter.py) helper script to
 
 ---
 
-## Cron example
+## Cron example for one-shot mode
 
 Charge daily during the low tariff periods — 4:00–6:00 AM and 1:00–3:00 PM
 
@@ -56,9 +113,9 @@ Charge daily during the low tariff periods — 4:00–6:00 AM and 1:00–3:00 PM
 0 6,15 * * * /opt/goodwe.ather/goodweather.py --inverter-ip 192.168.0.123 --stop
 ```
 
-### Example run results:
+### Example output from an earlier version
 ```
-python3 goodweather.py --inverter-ip *** --lat 52.38 --lon 16.83 --max-soc 50
+python3 goodweather.py --inverter-ip *** --lat 52.38 --lon 16.83 --max-soc 50 --dry-run
 2026-03-19 04:00:05,973 [INFO] Using inverter IP: ***
 2026-03-19 04:00:05,973 [INFO] Dry-run mode enabled
 2026-03-19 04:00:06,530 [INFO] Config: hours=6 skip_hours=2 min_soc=15 max_soc=50
@@ -114,4 +171,4 @@ python3 goodweather.py --inverter-ip *** --lat 28.12 --lon -15.43 --max-soc 100 
 ## Notes
 
 - You can run this script along with your regular GoodWe TOU feature. The `fast_charging` overrides it when it's on. Once off, inverter relies on TOU settings. You can use it to just boost your charging during bad weather while keeping some minimal settings for sunny summer days.
-- The `fast_charging` feature does not have configurable instantaneous power limit. Consider setting global `max_charge_power` to prevent excessive consumption.
+- Use the inverter's global `max_charge_power` setting if you need an overall charge power limit.
